@@ -1,10 +1,14 @@
+import AudioDecodeXPC
 import Foundation
 import ImageDecodeXPC
 import InputDataUI
 import LoomCore
 import LoomPlugins
 import LoomUI
+import ModelPreviewCore
+import PlatformServices
 import Postbox
+import SettingsUI
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -13,13 +17,13 @@ public struct TelegramLoomPluginHost {
     let publisherKey, repositoryURL: String?
     let previousRunCrashed, loadsAtStart: Bool
     let dock: LoomPluginPanels.Dock
-    let refreshHooks, refreshSurfaces: () -> Void
+    let refreshSurfaces: () -> Void
     let prepare: (URL) throws -> (TelegramLoomPluginAccount) -> Void
 
     public init(publisherKey: String?, repositoryURL: String?, previousRunCrashed: Bool = true, loadsAtStart: Bool = false, dock: @escaping LoomPluginPanels.Dock = { _, _ in false },
-                refreshHooks: @escaping () -> Void = {}, refreshSurfaces: @escaping () -> Void = {}, prepare: @escaping (URL) throws -> (TelegramLoomPluginAccount) -> Void = { _ in { _ in } }) {
+                refreshSurfaces: @escaping () -> Void = {}, prepare: @escaping (URL) throws -> (TelegramLoomPluginAccount) -> Void = { _ in { _ in } }) {
         (self.publisherKey, self.repositoryURL, self.previousRunCrashed, self.loadsAtStart) = (publisherKey, repositoryURL, previousRunCrashed, loadsAtStart)
-        (self.dock, self.refreshHooks, self.refreshSurfaces, self.prepare) = (dock, refreshHooks, refreshSurfaces, prepare)
+        (self.dock, self.refreshSurfaces, self.prepare) = (dock, refreshSurfaces, prepare)
     }
 }
 
@@ -40,10 +44,10 @@ public enum TelegramLoomPlugins {
         resetService()
         self.context = context
         self.host = host
-        guard let context else { host.refreshHooks(); return }
+        guard let context else { refreshHooks(); return }
         installHooks()
         passcodeSignal = passcode
-        host.refreshHooks()
+        refreshHooks()
         if host.loadsAtStart || LoomPluginRegistry.hasInstallations(at: storage(for: context)) {
             surfacesPending = LoomPlatform.supportsUntrustedContent
             load(for: context) { service in
@@ -65,7 +69,7 @@ public enum TelegramLoomPlugins {
         guard surfacesPending else { return }
         DispatchQueue.main.async {
             guard surfacesPending else { return }
-            host?.refreshSurfaces()
+            service?.refreshSurfaces()
             surfacesReady()
         }
     }
@@ -81,7 +85,7 @@ public enum TelegramLoomPlugins {
         context = nil
         passcodeSignal = nil
         resetService()
-        host?.refreshHooks()
+        refreshHooks()
     }
 
     private static func resetService() {
@@ -99,7 +103,14 @@ public enum TelegramLoomPlugins {
     private static func installHooks() {
         guard !installedHooks else { return }
         installedHooks = true
+        SettingsPluginHooks.open = openSettings
         LoomPluginArchive.installAssetService()
+        LoomPluginPackage.isolatedModelImporter = { data, ext, _ in
+            try importModelViaXPC(data: data, fileExtension: ext)
+        }
+        LoomPluginPackage.isolatedAudioDecoder = { data, ext, _ in
+            try decodeAudioViaXPC(data: data, fileExtension: ext)
+        }
         LoomPluginImageDecoding.isolatedDecode = { data, format, completion in
             let options = ImageDecodeOptions(maxPixelSize: ImageDecodeLimits.maximumPluginImageSide, thumbnail: false,
                                              transform: false, format: format == .png ? .pluginPNG : .pluginJPEG)
@@ -114,6 +125,63 @@ public enum TelegramLoomPlugins {
                 task.cancel()
             }
         }
+    }
+
+    private static func importModelViaXPC(data: Data, fileExtension: String) throws -> Data {
+        guard ModelPreviewRemote.shared.isAvailable else {
+            throw LoomPluginError.unavailable("3D model import service is unavailable")
+        }
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent("loom-model-" + UUID().uuidString, isDirectory: true)
+        let tempURL = directory.appendingPathComponent("model").appendingPathExtension(fileExtension)
+        do {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        } catch {
+            throw LoomPluginError.unavailable("Could not prepare the 3D model for import")
+        }
+        defer { try? manager.removeItem(at: directory) }
+        do {
+            try data.write(to: tempURL, options: .withoutOverwriting)
+        } catch {
+            throw LoomPluginError.unavailable("Could not prepare the 3D model for import")
+        }
+        let semaphore = DispatchSemaphore(value: 0)
+        var outcome: Result<Data, ModelPreviewRemoteError> = .failure(.timeout)
+        let deadline = DispatchTime.now() + ModelPreviewRemote.clientTimeout
+        _ = ModelPreviewRemote.shared.importModel(path: tempURL.path, fileExtension: fileExtension, trust: .plugin, deadline: deadline) { result, finish in
+            outcome = result
+            finish()
+            semaphore.signal()
+        }
+        if semaphore.wait(timeout: deadline + 1) == .timedOut {
+            throw LoomPluginError.unavailable("3D model import timed out")
+        }
+        switch outcome {
+        case let .success(payloadData):
+            return payloadData
+        case .failure(.unavailable), .failure(.busy), .failure(.timeout), .failure(.connection):
+            throw LoomPluginError.unavailable("3D model import service failed")
+        case .failure:
+            throw LoomPluginError.invalid("3D model asset could not be imported")
+        }
+    }
+
+    private static func decodeAudioViaXPC(data: Data, fileExtension: String) throws -> Data {
+        do {
+            return try AudioDecodeClient.shared.decodeSync(data, fileExtension: fileExtension)
+        } catch IsolatedServiceError.rejected, IsolatedServiceError.invalidRequest {
+            throw LoomPluginError.invalid("Sound could not be decoded")
+        } catch {
+            throw LoomPluginError.unavailable("Audio decode service failed")
+        }
+    }
+
+    public static func link(_ url: String, context: any AppAccountContext) -> Bool {
+        guard url.hasPrefix("tg://plugin"), let service = existing(context) else { return false }
+        if url.hasPrefix("tg://plugins") { return service.interface.openCatalogLink(url) }
+        guard url.hasPrefix("tg://plugin?"), let (item, input) = service.runtime.link(url) else { return false }
+        service.interface.confirmLink(item, context: input)
+        return true
     }
 
     public static func openSettings(_ context: any AccountContextProtocol) {
@@ -166,7 +234,7 @@ public enum TelegramLoomPlugins {
                 } catch {
                     Logger.shared.log("LoomPlugins", "Loom plugins could not be loaded: \(error.localizedDescription)")
                 }
-                host.refreshHooks()
+                refreshHooks()
                 let completions = loadCompletions
                 loadCompletions.removeAll()
                 for completion in completions { completion(existing(context)) }

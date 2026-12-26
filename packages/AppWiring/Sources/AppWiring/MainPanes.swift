@@ -35,7 +35,7 @@ public func folderWindow(_ frame: CGRect, screen: CGRect?, fixed: Bool, width: C
 
 private let emojiToggles = ValuePipe<Bool>()
 
-public final class MainPanes<Context: AppAccountContext>: WindowPanes {
+public final class MainPanes<Context: AppAccountContext>: WindowPanes, LoomPluginPanes {
     public let columns: WindowColumns
     public var layoutWillChange: ((SplitViewState) -> Void)?
     public var placesBar = true
@@ -91,6 +91,10 @@ public final class MainPanes<Context: AppAccountContext>: WindowPanes {
         columns.didChange = { [weak self, weak context] in
             context?.layout = $0.legacy
             self?.changed?()
+        }
+        pages.controllerDidChange = { [weak self] in
+            self?.updatePluginScreen()
+            if LoomSkinHost.token("peerSidebarWidth", screen: "chat.screen") != nil { self?.updateTrailing() }
         }
     }
 
@@ -228,6 +232,20 @@ public final class MainPanes<Context: AppAccountContext>: WindowPanes {
             updateTrailing()
         }))
         subscriptions.add(combineLatest(queue: .mainQueue(), chatListFilterPreferences(engine: context.engine), context.layoutValue).start(next: { [weak self] in self?.show($0, layout: $1) }))
+    }
+
+    var pluginColumns: (left: PlatformHost, right: PlatformHost) { (shell.root.view, pages.view) }
+
+    func refreshPlugins() {
+        chat?.refreshPluginSurfaces()
+        shell.chatList.refreshPluginBadges()
+        TelegramLoomPlugins.setChatListOverlay(context, view: shell.chatPage.view)
+        updatePluginScreen()
+    }
+
+    private func updatePluginScreen() {
+        let page = pages.controller, profile = PeerInfoSession<Context>.binding(page)?.peerId
+        TelegramLoomPlugins.setCurrentScreen(context, peer: chat?.chatInteraction.peerId ?? profile, target: chat != nil ? .chat : profile != nil ? .profile : nil, view: chat != nil || profile != nil ? page.view : nil)
     }
 
     public var hasFolders: Bool { folders.map { !$0.isEmpty && $0.sidebar } ?? false }

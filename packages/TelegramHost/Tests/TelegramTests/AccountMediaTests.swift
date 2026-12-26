@@ -1105,7 +1105,7 @@ final class AccountMediaTests: XCTestCase {
         return try XCTUnwrap(TelegramLoomPlugins.existing(context))
     }
 
-    private func installPlugin() throws {
+    private func installPlugin(_ points: [String] = ["settings"]) throws {
         let helpers = useHelpers()
         helpers.handle(IsolatedHelper.loomCompile.name) { request, answer in
             switch LoomCompileService.answer(request) {
@@ -1121,7 +1121,8 @@ final class AccountMediaTests: XCTestCase {
         }
         StartStore.install()
         LoomPluginArchive.installAssetService()
-        let manifest = #"{"format":1,"id":"test.clock","name":"Clock","version":"1.0.0","author":"Tests","minimumEngineVersion":"1.0.0","documents":{"main":"documents/main.loom"},"permissions":[{"id":"messages.read","required":true,"reason":"Counts them"}],"extensions":[{"id":"settings","point":"settings","document":"main","title":"Clock"}]}"#
+        let entries = points.map { #"{"id":"\#($0)","point":"\#($0)","document":"main","title":"Clock"\#($0 == "command" ? #","trigger":"clock""# : "")}"# }.joined(separator: ",")
+        let manifest = #"{"format":1,"id":"test.clock","name":"Clock","version":"1.0.0","author":"Tests","minimumEngineVersion":"1.0.0","documents":{"main":"documents/main.loom"},"permissions":[{"id":"messages.read","required":true,"reason":"Counts them"}],"extensions":[\#(entries)]}"#
         let files = ["plugin.json": Data(manifest.utf8), "documents/main.loom": Data("import telegram\nstate messages = [] from telegram.chats.lastMessages(\"\(TelegramLoomPlugins.pluginPeer(Self.friend).id)\", 5)\nText(\"Clock\")".utf8)]
         let folder = Self.folder.appendingPathComponent("clock"), root = URL(fileURLWithPath: Self.account.basePath).appendingPathComponent("loom-plugins"), postbox = Self.account.postbox
         try Self.files.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1275,6 +1276,42 @@ final class AccountMediaTests: XCTestCase {
         LoomView.input.handling(click) { question.handlePrimary(directInput: true) }
         XCTAssertTrue(Self.wait { names() == [] && sheet("plugin.details") == nil })
         XCTAssertNil(account.runtime.registry.record("test.clock"))
+    }
+
+    func testAnInstalledPluginShowsInTheChatsOfItsAccount() throws {
+        try installPlugin(["messageMenu", "chatMenu", "chatHeader", "sidePanel", "command", "chatListBadge"])
+        let (context, pages) = pluginContext(), other = pluginContext().context, message = try photoMessage().id
+        let runtime = try plugins(context).runtime, chats = HiddenChatsContext.context(for: Self.account), space = HiddenSpace()
+        XCTAssertTrue(Self.wait { ChatPluginHooks.messageMenu != nil })
+        XCTAssertEqual(ChatPluginHooks.messageMenu?(context, message).map(\.title), ["Clock"])
+        XCTAssertEqual(ChatPluginHooks.chatMenu?(context, Self.friend).count, 3)
+        XCTAssertEqual(ChatListPluginHooks.menu?(context, Self.friend).count, 3)
+        XCTAssertEqual(ChatPluginHooks.hasSidePanel?(context, Self.friend), true)
+        XCTAssertEqual(ChatListPluginHooks.hasBadges?(context), true)
+        XCTAssertEqual(ChatPluginHooks.command?(context, Self.friend, "/other"), false)
+        XCTAssertNotNil(ChatPluginHooks.header)
+        XCTAssertNil(ChatPluginHooks.inputAccessory)
+        XCTAssertEqual(ChatPluginHooks.messageMenu?(other, message).count, 0)
+        XCTAssertEqual(ChatPluginHooks.hasSidePanel?(other, Self.friend), false)
+
+        XCTAssertEqual(runtime.openChatAction?(TelegramLoomPlugins.pluginPeer(Self.friend), nil), true)
+        XCTAssertTrue(Self.wait { chatSession(pages.controller)?.chatInteraction.peerId == Self.friend })
+
+        chats.enterPrivate(slot: space)
+        _ = Self.outcome(chats.hide([Self.friend]))
+        chats.leavePrivate()
+        XCTAssertTrue(Self.wait { !chats.current.isVisible(Self.friend) && ChatPluginHooks.messageMenu != nil })
+        XCTAssertEqual(ChatPluginHooks.messageMenu?(context, message).count, 0)
+        XCTAssertEqual(ChatPluginHooks.hasSidePanel?(context, Self.friend), false)
+        XCTAssertEqual(runtime.openChatAction?(TelegramLoomPlugins.pluginPeer(Self.friend), nil), false)
+        chats.enterPrivate(slot: space)
+        _ = Self.outcome(chats.unhide([Self.friend]))
+        chats.leavePrivate()
+
+        StartPlugins.activate(nil, Self.shared)
+        XCTAssertNil(ChatPluginHooks.messageMenu)
+        XCTAssertNil(ChatPluginHooks.chatMenu)
+        XCTAssertNil(ChatListPluginHooks.hasBadges)
     }
 
     func testAnInstalledPluginReadsAChatAndNothingOfItWhenItIsHidden() throws {

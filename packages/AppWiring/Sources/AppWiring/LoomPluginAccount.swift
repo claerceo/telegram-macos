@@ -25,7 +25,7 @@ public final class TelegramLoomPluginAccount: LoomPluginHostImageProvider {
     public let interface: LoomPluginInterface
     public let themeProvider: () -> LoomTheme
     public var companion: AnyObject?
-    private let host: TelegramLoomPluginHost
+    let host: TelegramLoomPluginHost
     private let visibility: HiddenChatsContext
     private let privacyDisposable = MetaDisposable()
     private let passcodeDisposable = MetaDisposable()
@@ -97,10 +97,11 @@ public final class TelegramLoomPluginAccount: LoomPluginHostImageProvider {
             LoomAppUI.toast(text, for: context.window)
         }
         interface.didChange = { [weak self] in
-            self?.host.refreshHooks()
+            TelegramLoomPlugins.refreshHooks()
             self?.refreshMessages()
-            self?.host.refreshSurfaces()
+            self?.refreshSurfaces()
         }
+        connectAccount(context)
         connect(self)
         runtime.setAvailable(false)
         privacyDisposable.set((visibility.visibility |> deliverOnMainQueue).start(next: { [weak self] current in
@@ -108,7 +109,7 @@ public final class TelegramLoomPluginAccount: LoomPluginHostImageProvider {
             self?.runtime.privacyDidChange(visibility: TelegramReadVisibility(
                 hiddenPeerIds: Set(current.hiddenPeerIds.map(telegramReadPeerKey)), isPrivate: current.isPrivate
             ))
-            self?.host.refreshSurfaces()
+            self?.refreshSurfaces()
         }))
         passcodeDisposable.set((passcode |> deliverOnMainQueue).start(next: { [weak self] locked in
             self?.passcodeLocked = locked
@@ -116,10 +117,10 @@ public final class TelegramLoomPluginAccount: LoomPluginHostImageProvider {
         }))
         themeDisposable.set(themeSignal.start(next: { [weak self] _ in
             self?.interface.updateTheme()
-            self?.host.refreshSurfaces()
+            self?.refreshSurfaces()
         }))
         languageDisposable.set(languageSignal.start(next: { [weak self] _ in
-            self?.host.refreshSurfaces()
+            self?.refreshSurfaces()
         }))
         let notifications = NotificationCenter.default
         observers = [LockdownMode.changed, Platform.current.application.notification(.didHide), Platform.current.application.notification(.didUnhide)].map { name in
