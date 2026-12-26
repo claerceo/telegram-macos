@@ -1121,7 +1121,7 @@ final class AccountMediaTests: XCTestCase {
         }
         StartStore.install()
         LoomPluginArchive.installAssetService()
-        let entries = points.map { #"{"id":"\#($0)","point":"\#($0)","document":"main","title":"Clock"\#($0 == "command" ? #","trigger":"clock""# : "")}"# }.joined(separator: ",")
+        let entries = points.map { #"{"id":"\#($0.lowercased())","point":"\#($0)","document":"main","title":"Clock"\#($0 == "command" ? #","trigger":"clock""# : "")}"# }.joined(separator: ",")
         let manifest = #"{"format":1,"id":"test.clock","name":"Clock","version":"1.0.0","author":"Tests","minimumEngineVersion":"1.0.0","documents":{"main":"documents/main.loom"},"permissions":[{"id":"messages.read","required":true,"reason":"Counts them"}],"extensions":[\#(entries)]}"#
         let files = ["plugin.json": Data(manifest.utf8), "documents/main.loom": Data("import telegram\nstate messages = [] from telegram.chats.lastMessages(\"\(TelegramLoomPlugins.pluginPeer(Self.friend).id)\", 5)\nText(\"Clock\")".utf8)]
         let folder = Self.folder.appendingPathComponent("clock"), root = URL(fileURLWithPath: Self.account.basePath).appendingPathComponent("loom-plugins"), postbox = Self.account.postbox
